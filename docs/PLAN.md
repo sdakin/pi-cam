@@ -8,18 +8,24 @@ One shutter press produces one RAW DNG or JPEG; holding the button does not repe
 
 ## 2. Hardware and wiring
 
-Power off and unplug USB-C before wiring. Use only COM and NO on the switch; leave NC and any illumination terminals disconnected. Verify the switch is a passive dry contact. Never feed 5 V into GPIO.
+Shut down the Pi and disconnect power before wiring. Locate physical pin 1 using `pinout` and the board markings. Never feed 5 V into GPIO.
 
-![GPIO orientation and wiring](gpio.svg)
+| Component | Terminal or signal | Physical header pin | BCM or supply |
+|---|---|---:|---|
+| Shutter button | COM | 9 | GND |
+| Shutter button | NO | 11 | BCM 17 |
+| Format selector button | COM | 14 | GND |
+| Format selector button | NO | 13 | BCM 27 |
+| Adafruit PiOLED | Power | 1 | 3.3 V |
+| Adafruit PiOLED | SDA | 3 | BCM 2 |
+| Adafruit PiOLED | SCL | 5 | BCM 3 |
+| Adafruit PiOLED | Ground | 6 | GND |
 
-| Switch terminal | BCM | Physical header pin |
-|---|---|---|
-| COM | Ground | 9 (fifth inner-row pin from left) |
-| NO | 17 | 11 (sixth inner-row pin from left) |
+Use passive, normally-open momentary switches. Connect COM and NO and leave NC and any illumination terminals disconnected. Both buttons use an internal pull-up and 50 ms debounce. Released reads HIGH (3.3 V), and pressed reads LOW (ground). The shutter takes a photo in the active format. The optional format selector toggles RAW and JPG.
 
-The optional format switch connects COM to physical pin 14 (GND) and NO to physical pin 13 (BCM 27). It uses the same pull-up and debounce settings as the shutter.
+Seat the 128×32 PiOLED on physical pins 1–6 with its pin 1 aligned to the Pi header's pin 1. The display uses I²C bus 1 at address `0x3c`. Enable I²C and set `display.enabled = true` in `config.toml` to use it. [PiOLED setup](../README.md#milestone-8-pioled-status-display)
 
-With component side up, GPIO header along top and USB/Ethernet on right, pin 1 is lower-left (inner row), pin 2 upper-left (outer row). Verify with `pinout` and board landmarks before connecting. Internal pull-up means released = HIGH (3.3 V), pressed = LOW (ground). No supply wire or external pull-up required for short wiring. Initial debounce 50 ms; tune after testing. Long/noisy cables may require additional hardware conditioning.
+![GPIO header and wiring for the shutter, format selector, and PiOLED](gpio.svg)
 
 ![Debounce timing](debounce.svg)
 
