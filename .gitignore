@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+captures/*
+!captures/.gitkeep
+*.log
+*.preferences
+.lgd-nfy*
+/docs/adafruit-pioled-128x32-mini-oled-for-raspberry-pi.pdf
+/docs/Rugged Metal Pushbutton with Red LED Ring.docx
