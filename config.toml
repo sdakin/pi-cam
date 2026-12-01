@@ -17,5 +17,5 @@ output_dir = "captures"
 [logging]
 level = "INFO"
 [display]
-enabled = false
-rotation = 0
+enabled = true
+rotation = 180
