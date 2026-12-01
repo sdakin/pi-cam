@@ -4,6 +4,7 @@ import argparse
 import logging
 import signal
 from collections.abc import Sequence
+from functools import partial
 from pathlib import Path
 
 from app_controller import AppController
@@ -11,7 +12,7 @@ from button_controller import ButtonController
 from camera_controller import CameraController
 from capture_format import CaptureFormat, FormatPreference
 from config import ConfigError, load_config
-from display_controller import DisplayController
+from display_controller import DisplayController, open_pioled
 
 logger = logging.getLogger(__name__)
 
@@ -39,13 +40,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         level=config.log_level, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
     config_path = args.config.resolve()
+    display = None
+    if config.display_enabled:
+        display = DisplayController(
+            config.output_dir, open_display=partial(open_pioled, config.display_rotation)
+        )
     app = AppController(
         ButtonController(config.gpio, format_gpio=config.format_gpio),
         CameraController(config.camera),
         config.output_dir,
         preference=FormatPreference(config_path.with_name(f"{config_path.name}.preferences")),
         startup_format=args.format,
-        display=DisplayController(config.output_dir) if config.display_enabled else None,
+        display=display,
     )
 
     def request_stop(_signum, _frame):

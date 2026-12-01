@@ -38,6 +38,7 @@ class Config:
     log_level: str
     format_gpio: GpioConfig | None = None
     display_enabled: bool = False
+    display_rotation: int = 0
 
 
 def _field(data: dict[str, Any], section: str, key: str, *types: type) -> Any:
@@ -112,9 +113,14 @@ def _validate(data: dict[str, Any], base_dir: Path) -> Config:
     if level not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
         raise ConfigError(f"Unsupported logging.level: {level!r}")
     display_enabled = "display" in data and _field(data, "display", "enabled", bool)
+    display_rotation = 0
+    if "display" in data and "rotation" in data["display"]:
+        display_rotation = _field(data, "display", "rotation", int)
+        if display_rotation not in (0, 180):
+            raise ConfigError("display.rotation must be 0 or 180 degrees")
     if display_enabled and (pin in (2, 3) or (format_gpio and format_gpio.pin in (2, 3))):
         raise ConfigError("PiOLED uses BCM 2 and 3, which must be free of button inputs")
-    return Config(gpio, camera, output_dir, level, format_gpio, display_enabled)
+    return Config(gpio, camera, output_dir, level, format_gpio, display_enabled, display_rotation)
 
 
 def load_config(path: Path) -> Config:

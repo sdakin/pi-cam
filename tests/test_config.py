@@ -56,7 +56,15 @@ class ConfigTests(unittest.TestCase):
         self.assertFalse(load_config(self.path).display_enabled)
         enabled = VALID_TOML + "\n[display]\nenabled = true\n"
         self.path.write_text(enabled)
-        self.assertTrue(load_config(self.path).display_enabled)
+        display_config = load_config(self.path)
+        self.assertTrue(display_config.display_enabled)
+        self.assertEqual(display_config.display_rotation, 0)
+        self.path.write_text(enabled + "rotation = 180\n")
+        self.assertEqual(load_config(self.path).display_rotation, 180)
+        for invalid in ("90", "true"):
+            self.path.write_text(enabled + f"rotation = {invalid}\n")
+            with self.assertRaisesRegex(ConfigError, "display.rotation"):
+                load_config(self.path)
         self.path.write_text(enabled.replace("pin = 17", "pin = 3"))
         with self.assertRaisesRegex(ConfigError, "BCM 2 and 3"):
             load_config(self.path)

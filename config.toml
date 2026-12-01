@@ -18,3 +18,4 @@ output_dir = "captures"
 level = "INFO"
 [display]
 enabled = false
+rotation = 0

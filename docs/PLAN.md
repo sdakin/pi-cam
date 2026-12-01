@@ -23,7 +23,7 @@ Shut down the Pi and disconnect power before wiring. Locate physical pin 1 using
 
 Use passive, normally-open momentary switches. Connect COM and NO and leave NC and any illumination terminals disconnected. Both buttons use an internal pull-up and 50 ms debounce. Released reads HIGH (3.3 V), and pressed reads LOW (ground). The shutter takes a photo in the active format. The optional format selector toggles RAW and JPG.
 
-Seat the 128×32 PiOLED on physical pins 1–6 with its pin 1 aligned to the Pi header's pin 1. The display uses I²C bus 1 at address `0x3c`. Enable I²C and set `display.enabled = true` in `config.toml` to use it. [PiOLED setup](../README.md#milestone-8-pioled-status-display)
+Seat the 128×32 PiOLED on physical pins 1–6 with its pin 1 aligned to the Pi header's pin 1. The display uses I²C bus 1 at address `0x3c`. Enable I²C and set `display.enabled = true` in `config.toml` to use it. Set `display.rotation = 180` if the mounted display faces the viewer upside down. [PiOLED setup](../README.md#optional-pioled-setup)
 
 ![GPIO header and wiring for the shutter, format selector, and PiOLED](gpio.svg)
 
@@ -53,7 +53,7 @@ The worker logs the saved path and elapsed time. At DEBUG level it also logs the
 
 The worker atomically saves a format change before making it active. A failed save preserves the previous format and logs the error. An explicit `--format raw` or `--format jpg` saves the chosen format at startup. The preference lives beside the TOML file as `config.toml.preferences` for the default configuration.
 
-The optional display uses three rows of 11 px text. Status is first, then Format, then `Photos <saved> [<left>]`. The saved count includes visible regular `.jpg`, `.jpeg`, and `.dng` files directly in the capture directory. The bracketed estimate divides available bytes on that filesystem by 23,888,608 for RAW or 2,500,000 for JPG and rounds down. The display refreshes on status updates and checks for external storage changes every five seconds. A display failure is logged and capture continues.
+The optional display uses three rows. Status is first, then Format, then `Photos <saved> [<left>]`. Text is 11 px by default. At 180°, fixed row positions move the layout up one pixel, and the status row uses 10 px to fit. The saved count includes visible regular `.jpg`, `.jpeg`, and `.dng` files directly in the capture directory. The bracketed estimate divides available bytes on that filesystem by 23,888,608 for RAW or 2,500,000 for JPG and rounds down. The display refreshes on status updates and checks for external storage changes every five seconds. A display failure is logged and capture continues.
 
 SIGINT and SIGTERM stop admission and wake the worker. The app detaches and closes the GPIO inputs, lets the worker finish any accepted capture or format save, then joins it before closing the camera. It then shuts down the optional display worker. Hardware I/O and thread joins run outside the state lock. A hung camera call can delay shutdown.
 

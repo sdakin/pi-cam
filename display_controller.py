@@ -36,23 +36,24 @@ def status_rows(
 
 
 @contextmanager
-def open_pioled() -> Iterator[Callable[[DisplayRows], None]]:
+def open_pioled(rotation: int = 0) -> Iterator[Callable[[DisplayRows], None]]:
     from luma.core.interface.serial import i2c
     from luma.oled.device import ssd1306
     from PIL import Image, ImageDraw, ImageFont
     from smbus2 import SMBus
 
     font = ImageFont.truetype("DejaVuSans.ttf", size=11)
+    baselines = (8, 19, 30)
     with SMBus(1) as bus:
         serial = i2c(bus=bus, address=0x3C)
-        device = ssd1306(serial, width=DISPLAY_SIZE[0], height=DISPLAY_SIZE[1])
+        device = ssd1306(
+            serial, width=DISPLAY_SIZE[0], height=DISPLAY_SIZE[1], rotate=rotation // 90
+        )
 
         def show(rows: DisplayRows) -> None:
             frame = Image.new("1", DISPLAY_SIZE)
             draw = ImageDraw.Draw(frame)
-            # Fixed baselines leave room for the descender in JPG.
-            for baseline, line in zip((9, 19, 30), rows):
-                line_font = font
+            for baseline, line, line_font in zip(baselines, rows, (font, font, font)):
                 while line_font.getbbox(line, anchor="ls")[2] > DISPLAY_SIZE[0]:
                     line_font = line_font.font_variant(size=line_font.size - 1)
                 draw.text((0, baseline), line, font=line_font, fill=1, anchor="ls")

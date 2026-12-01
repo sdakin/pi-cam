@@ -50,7 +50,10 @@ The OLED is disabled by default. If your build includes the Adafruit 128×32 PiO
    ```toml
    [display]
    enabled = true
+   rotation = 0
    ```
+
+   Set `rotation = 180` for an upside-down mount. This raises all three rows by one pixel in reading orientation and uses 10 px for the status row to keep it fully visible. Restart the app or service after changing the setting.
 
 6. **Test as the deployment user.** From the project directory, run `.venv/bin/python main.py` without sudo. When the app is ready, the OLED should show **Ready**, **Format**, and **Photos**. If the screen stays blank, look for `PiOLED display unavailable for this session` and the error beneath it. For a permission error, compare the group on `/dev/i2c-1` with the groups listed by `id` for the app's account.
 
@@ -179,10 +182,21 @@ sudo systemctl daemon-reload
 sudo systemd-analyze verify "$unit"
 sudo systemctl start "$unit"
 sudo systemctl status "$unit"
-sudo journalctl -u "$unit" -b -f
 ```
 
-Wait for the application's `Ready` log and verify that a button press creates a readable image in the selected format. Exit the log viewer with Ctrl+C. Test `sudo systemctl stop "$unit"` during a capture when practical and check the journal for a saved image followed by a clean shutdown. Start the unit again and confirm it restores the saved format and can capture. Then enable it with `sudo systemctl enable "$unit"`. After a planned reboot, verify startup and capture again. Use `sudo systemctl disable --now "$unit"` to stop the service and remove boot startup.
+### View service logs over SSH
+
+The service writes to the systemd journal. From any SSH session on the deployment Pi, run:
+
+```bash
+sudo journalctl -u pi-cam@sdakin.service -b -n 50 -f
+```
+
+Replace `sdakin` with the username in the installed service name. This shows up to 50 recent entries from the current boot and follows new entries. Omit `-f` for a one-time view. Press Ctrl+C to exit the log viewer while the service keeps running.
+
+### Verify capture and enable startup at boot
+
+Wait for the application's `Ready` log and verify that a button press creates a readable image in the selected format. Test `sudo systemctl stop "$unit"` during a capture when practical and check the journal for a saved image followed by a clean shutdown. Start the unit again and confirm it restores the saved format and can capture. Then enable it with `sudo systemctl enable "$unit"`. After a planned reboot, verify startup and capture again. Use `sudo systemctl disable --now "$unit"` to stop the service and remove boot startup.
 
 On failure, systemd waits five seconds before restarting and allows three starts within 60 seconds. After fixing a fault that trips this limit, run `sudo systemctl reset-failed "$unit"` followed by `sudo systemctl start "$unit"`. On a normal stop, systemd sends SIGTERM so the worker can finish an accepted capture. It can force termination after 30 seconds if the app hangs. [systemd service lifecycle](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html)
 
