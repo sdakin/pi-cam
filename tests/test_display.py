@@ -45,13 +45,14 @@ class DisplayTests(unittest.TestCase):
                 closed.set()
 
         display = DisplayController(self.output, open_display=open_display)
-        display.start(CaptureFormat.RAW)
-        self.addCleanup(display.close)
-        self.assertEqual(frames.get(timeout=5)[:3], ("Starting", "Format  RAW", "Saved   0"))
-        (self.output / "frame.jpg").touch()
-        display.update("Ready", CaptureFormat.JPG)
-        self.assertEqual(frames.get(timeout=5)[:3], ("Ready", "Format  JPG", "Saved   1"))
-        display.close()
+        with patch("display_controller.disk_usage", return_value=Mock(free=50_000_000)):
+            display.start(CaptureFormat.RAW)
+            self.addCleanup(display.close)
+            self.assertEqual(frames.get(timeout=5), ("Starting", "Format  RAW", "Photos 0 [2]"))
+            (self.output / "frame.jpg").touch()
+            display.update("Ready", CaptureFormat.JPG)
+            self.assertEqual(frames.get(timeout=5), ("Ready", "Format  JPG", "Photos 1 [20]"))
+            display.close()
         self.assertTrue(closed.is_set())
 
     def test_missing_display_is_logged(self):

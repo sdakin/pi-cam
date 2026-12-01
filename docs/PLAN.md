@@ -53,7 +53,7 @@ The worker logs the saved path and elapsed time. At DEBUG level it also logs the
 
 The worker atomically saves a format change before making it active. A failed save preserves the previous format and logs the error. An explicit `--format raw` or `--format jpg` saves the chosen format at startup. The preference lives beside the TOML file as `config.toml.preferences` for the default configuration.
 
-The optional display shows Status, Format, Saved, and Left, in that order. Saved counts visible regular `.jpg`, `.jpeg`, and `.dng` files directly in the capture directory. Left divides available bytes on that filesystem by 23,888,608 for RAW or 2,500,000 for JPG and rounds down. The display refreshes on status updates and checks for external storage changes every five seconds. A display failure is logged and capture continues.
+The optional display uses three rows of 11 px text. Status is first, then Format, then `Photos <saved> [<left>]`. The saved count includes visible regular `.jpg`, `.jpeg`, and `.dng` files directly in the capture directory. The bracketed estimate divides available bytes on that filesystem by 23,888,608 for RAW or 2,500,000 for JPG and rounds down. The display refreshes on status updates and checks for external storage changes every five seconds. A display failure is logged and capture continues.
 
 SIGINT and SIGTERM stop admission and wake the worker. The app detaches and closes the GPIO inputs, lets the worker finish any accepted capture or format save, then joins it before closing the camera. It then shuts down the optional display worker. Hardware I/O and thread joins run outside the state lock. A hung camera call can delay shutdown.
 
@@ -73,11 +73,11 @@ Camera Module 3 native still resolution is 4608 × 2592. Picamera2 configures a 
 | 5. Reliability | Acceptance matrix below; measure latency and idle resources |
 | 6. Deployment | Non-root systemd service and deployment guide. Verify foreground operation, service capture and shutdown, and boot startup on the Pi Zero 2 WH. |
 | 7. Capture format | RAW DNG default, JPG toggle on BCM 27, and saved preferences. Verify both formats, CLI and physical input, and restart restoration on the Pi 5. |
-| 8. I²C display | Four lines on the Adafruit 128×32 PiOLED showing status, active format, saved image count, and estimated shots left. Verify readability and updates on the Pi 5. |
+| 8. I²C display | Three lines on the Adafruit 128×32 PiOLED showing status, active format, and saved and remaining photo counts. Verify readability and updates on the Pi 5. |
 
 The next checks on the Pi 5 are physical PiOLED verification and the BCM 27 format button. Then run the app in the foreground on the Zero 2 WH and complete the systemd startup, shutdown, and reboot checks for milestone 6.
 
-Later work includes a full-resolution exposure bracket for merging in post-processing and a possible larger-font three-line display with `Photos <saved> [<left>]` if it fits. Built-in sensor HDR is out of scope.
+Later work includes a full-resolution exposure bracket for merging in post-processing. Built-in sensor HDR is out of scope.
 
 For milestone 1, the user confirmed the expected press and release messages on the Pi. Unittest discovery uses GPIO Zero's mock pin factory to check configured debounce, event handling, and cleanup. The README documents the lgpio run and manual hold and shutdown checks.
 
@@ -91,7 +91,7 @@ For milestone 6, the Zero 2 WH setup was reported working. The [service template
 
 For milestone 7, the user reported that RAW and JPG capture and preference restoration worked on the Pi 5. Two DNGs reported 4608 × 2592 and were 23,888,608 bytes each. The physical BCM 27 toggle remains to be checked.
 
-For milestone 8, the display defaults to disabled. Simulated tests cover startup status logs with the OLED disabled, updates, counts, estimates, and display connection failure. A software render verified that all four rows fit in 128 × 32 pixels. Physical OLED verification is pending.
+For milestone 8, the display defaults to disabled. The user confirmed that the original four-line display worked on the Pi 5 and requested larger text. Simulated tests cover the three-line layout, startup status logs, counts, estimates, and display connection failure. Readability of the larger layout still needs a check on the Pi 5.
 
 ## 7. Acceptance matrix
 
@@ -99,7 +99,7 @@ For milestone 8, the display defaults to disabled. Simulated tests cover startup
 |---|---|
 | Single deliberate press | Exactly one readable 4608 x 2592 image in the selected format |
 | Format toggle and restart | The next capture uses the new format, and a restart restores it |
-| PiOLED | Four readable lines with status first. Saved increments after capture, and Format and Left update after a toggle. |
+| PiOLED | Three readable lines with status first. The saved count increments after capture, and Format and the bracketed estimate update after a toggle. |
 | Missing PiOLED with display enabled | Display error logged and capture continues |
 | Hold for 5 seconds | One image; release creates none |
 | Repeated separate presses when READY | One image per accepted press; unique paths |

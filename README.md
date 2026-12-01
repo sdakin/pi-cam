@@ -32,6 +32,28 @@ python -c 'import picamera2, gpiozero, lgpio, tomllib; print("Imports OK")'
 
 Use system packages for camera/GPIO bindings rather than replacing them via pip. The virtual environment inherits those bindings. If a package is unavailable, inspect the OS version and package repository before proceeding. Do not use sudo to run the application; diagnose GPIO/camera permissions if necessary.
 
+### Optional PiOLED setup
+
+The OLED is disabled by default. If your build includes the Adafruit 128×32 PiOLED, complete these steps on the Pi where it is connected, before testing the app or installing the systemd service.
+
+1. **Connect the display.** Shut down the Pi and disconnect power. Seat the PiOLED on physical header pins 1–6, aligned with pin 1. It uses 3.3 V on pin 1, SDA on pin 3 (BCM 2), SCL on pin 5 (BCM 3), and ground on pin 6. Reconnect power and boot the Pi. [Wiring diagram](docs/gpio.svg) · [Adafruit PiOLED guide](https://learn.adafruit.com/adafruit-pioled-128x32-mini-oled-for-raspberry-pi)
+2. **Enable I²C in Raspberry Pi OS.** Run `sudo raspi-config` in a terminal on the Pi. An SSH terminal works. Use the arrow keys and Enter to select **3 Interface Options → I5 I2C**. Select **Yes** to enable the ARM I2C interface, acknowledge **OK**, then use Tab to select **Finish** and press Enter. Reboot if prompted. [Raspberry Pi I²C configuration guide](https://www.raspberrypi.com/documentation/computers/configuration.html#enable-or-disable-i2c)
+3. **Verify the bus.** Run `ls -l /dev/i2c-1` on the Pi. If the device is missing, reboot and check again. The device entry confirms Linux exposes bus 1. The app uses address `0x3c` on that bus.
+4. **Install the display dependencies.**
+
+   ```bash
+   sudo apt install python3-luma.oled python3-pil fonts-dejavu-core
+   ```
+
+5. **Enable the display in the app.** In the existing `[display]` section of `config.toml`, set:
+
+   ```toml
+   [display]
+   enabled = true
+   ```
+
+6. **Test as the deployment user.** From the project directory, run `.venv/bin/python main.py` without sudo. When the app is ready, the OLED should show **Ready**, **Format**, and **Photos**. If the screen stays blank, look for `PiOLED display unavailable for this session` and the error beneath it. For a permission error, compare the group on `/dev/i2c-1` with the groups listed by `id` for the app's account.
+
 ## Hardware checks (before coding)
 
 Unplug power; attach COM to physical pin 9, NO to physical pin 11 (BCM 17), then reconnect power. See [wiring diagram](docs/gpio.svg). With no other process owning GPIO 17:
@@ -146,6 +168,8 @@ Power down before connecting Camera Module 3 to the Zero 2 W's CSI camera connec
 
 The [service template](deploy/pi-cam@.service) expects the project at `/home/<username>/pi-cam` and a project-local `.venv` created on the Zero 2 W using `--system-site-packages` as shown above. If you deploy elsewhere, update `WorkingDirectory` and all paths in `ExecStart` in the unit before installing it. Use an account that can access the camera and GPIO devices and write to the working directory and configured capture directory. If manual startup hits a permission error, check `id` and device ownership with `ls -l /dev/gpiochip* /dev/media* /dev/video*`. Raspberry Pi OS commonly uses the `gpio` and `video` groups. Use the actual device ownership to determine which groups the account needs. The capture directory must support hard links.
 
+If deploying with the OLED, complete the [PiOLED setup](#optional-pioled-setup) on the target Pi and confirm the display works during the foreground run under the service account. The service reads the `config.toml` specified in `ExecStart`.
+
 After manual acceptance, stop the foreground app and install and start the service from the project directory as the deployment account. Use `sudo` for systemd administration. The service process runs as the named account.
 
 ```bash
@@ -164,24 +188,19 @@ On failure, systemd waits five seconds before restarting and allows three starts
 
 ## Milestone 8 PiOLED status display
 
-With the Pi powered off, seat the Adafruit PiOLED on the first six header pins, aligned with pin 1. It uses 3.3 V on physical pin 1, SDA on pin 3 (BCM 2), SCL on pin 5 (BCM 3), and ground on pin 6. The shutter and format buttons use their existing pins. See the [Adafruit PiOLED guide](https://learn.adafruit.com/adafruit-pioled-128x32-mini-oled-for-raspberry-pi).
-
-On the Pi, enable I²C under **Interface Options** in `sudo raspi-config`. Install the display dependencies with `sudo apt install python3-luma.oled python3-pil fonts-dejavu-core`. The app uses bus 1 and address `0x3c`. The application account needs access to `/dev/i2c-1`. Check its device ownership and the account's groups if the app logs a permission error.
-
-Set `enabled = true` in the `[display]` section of `config.toml`, then run `.venv/bin/python main.py` as the regular user. The display is optional and defaults to disabled. If enabled and unavailable, the app logs the problem and continues capturing.
+Complete the [PiOLED setup](#optional-pioled-setup) before these display checks. If the app cannot open an enabled display, it logs the problem and continues capturing.
 
 ```text
 Ready
 Format  RAW
-Saved   127
-Left    ~830
+Photos 127 [830]
 ```
 
-The top line shows camera status. The count includes visible regular JPG, JPEG, and DNG files directly in the capture directory. The remaining-shot estimate uses free space on that filesystem and budgets 23,888,608 bytes per RAW and 2,500,000 bytes per JPG. The estimate is approximate, especially for JPG. The screen refreshes after capture or format changes and checks for external file or disk-space changes every five seconds.
+The display uses 11 px text. The top line shows camera status. **Photos** shows the saved count followed by the estimated shots left in brackets. The saved count includes visible regular JPG, JPEG, and DNG files directly in the capture directory. The estimate uses free space on that filesystem and budgets 23,888,608 bytes per RAW and 2,500,000 bytes per JPG. The estimate is approximate, especially for JPG. The screen refreshes after capture or format changes and checks for external file or disk-space changes every five seconds.
 
 The startup INFO logs include Ready, Format, Saved, and Left even when the OLED is disabled.
 
-On the Pi 5, check that all four lines are legible, taking a photo increments **Saved**, and a format change updates **Format** and **Left**. Verify that the screen clears on shutdown. Repeat on the Zero 2 WH before enabling the service.
+On the Pi 5, check that all three lines are legible, taking a photo increments the saved count, and a format change updates **Format** and the bracketed estimate. Verify that the screen clears on shutdown. Repeat on the Zero 2 WH before enabling the service.
 
 ## VS Code / Codex workflow
 
