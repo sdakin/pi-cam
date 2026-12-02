@@ -34,7 +34,7 @@ Use system packages for camera/GPIO bindings rather than replacing them via pip.
 
 ### Optional PiOLED setup
 
-The OLED is disabled by default. If your build includes the Adafruit 128×32 PiOLED, complete these steps on the Pi where it is connected, before testing the app or installing the systemd service.
+The checked-in `config.toml` enables the Adafruit 128×32 PiOLED with 180° rotation for an upside-down mount. Set `display.enabled = false` if you run without a display. If your build includes the PiOLED, complete these steps on the Pi where it is connected before testing the app or installing the systemd service.
 
 1. **Connect the display.** Shut down the Pi and disconnect power. Seat the PiOLED on physical header pins 1–6, aligned with pin 1. It uses 3.3 V on pin 1, SDA on pin 3 (BCM 2), SCL on pin 5 (BCM 3), and ground on pin 6. Reconnect power and boot the Pi. [Wiring diagram](docs/gpio.svg) · [Adafruit PiOLED guide](https://learn.adafruit.com/adafruit-pioled-128x32-mini-oled-for-raspberry-pi)
 2. **Enable I²C in Raspberry Pi OS.** Run `sudo raspi-config` in a terminal on the Pi. An SSH terminal works. Use the arrow keys and Enter to select **3 Interface Options → I5 I2C**. Select **Yes** to enable the ARM I2C interface, acknowledge **OK**, then use Tab to select **Finish** and press Enter. Reboot if prompted. [Raspberry Pi I²C configuration guide](https://www.raspberrypi.com/documentation/computers/configuration.html#enable-or-disable-i2c)
@@ -50,10 +50,10 @@ The OLED is disabled by default. If your build includes the Adafruit 128×32 PiO
    ```toml
    [display]
    enabled = true
-   rotation = 0
+   rotation = 180
    ```
 
-   Set `rotation = 180` for an upside-down mount. This raises all three rows by one pixel in reading orientation and uses 10 px for the status row to keep it fully visible. Restart the app or service after changing the setting.
+   Keep `rotation = 180` for an upside-down mount or set `rotation = 0` for an upright mount. At 180°, the layout raises all three rows by one pixel in reading orientation and uses 10 px for the status row to keep it fully visible. Restart the app or service after changing the setting.
 
 6. **Test as the deployment user.** From the project directory, run `.venv/bin/python main.py` without sudo. When the app is ready, the OLED should show **Ready**, **Format**, and **Photos**. If the screen stays blank, look for `PiOLED display unavailable for this session` and the error beneath it. For a permission error, compare the group on `/dev/i2c-1` with the groups listed by `id` for the app's account.
 
@@ -165,24 +165,72 @@ top -b -d 5 -n 4 -p PID
 
 Replace `PID` with the application process ID. Record `%CPU` and `RES` for the three samples. For autofocus and exposure, inspect photos of centered near and far subjects under different lighting. Use the [acceptance matrix](docs/PLAN.md#7-acceptance-matrix) for the remaining checks. The simulated suite covers missing or busy cameras and disk-full failures.
 
-## Milestone 6 deployment on Raspberry Pi Zero 2 W
+## Milestone 6 deployment on Raspberry Pi
 
-Power down before connecting Camera Module 3 to the Zero 2 W's CSI camera connector using a Standard–Mini camera cable. Verify physical pins 9 and 11 with `pinout`. The Zero 2 W has 512 MB of RAM, so repeat the manual acceptance checks on that board. Confirm camera enumeration and the configured index, native-resolution capture, focus, latency, and idle memory with the persistent stream. Run the app directly as the account that will own the service before enabling boot startup. [Raspberry Pi camera hardware setup](https://www.raspberrypi.com/documentation/accessories/camera.html) · [Raspberry Pi Zero 2 W specifications](https://www.raspberrypi.com/products/raspberry-pi-zero-2-w/)
+The service runs from the installed app at `/home/<username>/pi-cam`. Keep the development checkout in a separate directory. The earlier Pi 5 systemd checks used the development checkout. Repeat the foreground and service checks below after migrating the Pi 5 to the deployment directory. ZIP installation, automatic startup after reboot, and physical shutter capture were verified on the Zero 2 WH.
 
-The [service template](deploy/pi-cam@.service) expects the project at `/home/<username>/pi-cam` and a project-local `.venv` created on the Zero 2 W using `--system-site-packages` as shown above. If you deploy elsewhere, update `WorkingDirectory` and all paths in `ExecStart` in the unit before installing it. Use an account that can access the camera and GPIO devices and write to the working directory and configured capture directory. If manual startup hits a permission error, check `id` and device ownership with `ls -l /dev/gpiochip* /dev/media* /dev/video*`. Raspberry Pi OS commonly uses the `gpio` and `video` groups. Use the actual device ownership to determine which groups the account needs. The capture directory must support hard links.
+On the Zero 2 WH, power down before connecting Camera Module 3 with a Standard–Mini camera cable. Verify physical pins 9 and 11 with `pinout`. Check camera enumeration, native-resolution capture, focus, latency, and idle memory on that board. The deployment account needs access to the camera, GPIO, and optional I²C device. [Camera setup](https://www.raspberrypi.com/documentation/accessories/camera.html)
 
-If deploying with the OLED, complete the [PiOLED setup](#optional-pioled-setup) on the target Pi and confirm the display works during the foreground run under the service account. The service reads the `config.toml` specified in `ExecStart`.
+### Install target prerequisites
 
-After manual acceptance, stop the foreground app and install and start the service from the project directory as the deployment account. Use `sudo` for systemd administration. The service process runs as the named account.
+On the target Pi running Raspberry Pi OS, install `unzip` once if it is missing. It is needed to extract the installer from the ZIP.
+
+```bash
+sudo apt update
+sudo apt install --no-install-recommends unzip
+```
+
+The installer checks for the apt packages needed to create the virtual environment and run the default PiOLED-enabled app. If any are missing, it uses `sudo` to refresh apt indexes and install those packages. Once the packages are installed, repeat runs skip apt. Install `rpicam-apps` separately if you want command-line camera checks such as `rpicam-hello --list-cameras` and `rpicam-still`. If you use the PiOLED, also connect it and enable I²C. [PiOLED setup](#optional-pioled-setup)
+
+### Build and transfer the bundle
+
+From the development checkout, run the builder with `zip` available. Replace `username@zero-host` with the target account and host.
+
+```bash
+./deploy/build.sh
+scp picam.zip username@zero-host:~/
+ssh username@zero-host
+```
+
+`picam.zip` contains the runtime Python files, default configuration, systemd template, and installer. The virtual environment is created on the target using the system packages. Captures, format preferences, tests, and Git metadata stay out of the bundle.
+
+### Install on the target Pi
+
+Use the deployment account, with `unzip` available. If the service is already running, stop it with `sudo systemctl stop "pi-cam@$(id -un).service"` first. Also exit any foreground copy of the app.
+
+```bash
+(
+    set -e
+    staging=$(mktemp -d)
+    trap 'rm -rf -- "$staging"' EXIT
+    unzip "$HOME/picam.zip" -d "$staging"
+    bash "$staging/install.sh"
+)
+```
+
+The trap removes the extraction directory on success or failure. The original ZIP remains available for a retry. The installer creates `~/pi-cam/captures`, sets up `~/pi-cam/.venv`, and validates the runtime dependencies and configuration. On updates it preserves the deployed `config.toml`, the format preference, and existing photos. The default configuration uses the deployment directory's `captures` subdirectory. If you set a different capture path, ensure the deployment account can write there and that its filesystem supports hard links.
+
+The installer validates the service template, uses `sudo` to install it under `/etc/systemd/system`, and reloads systemd. It leaves service startup and boot enablement to the operator. For the Pi 5 migration, this replaces the unit that pointed into the development checkout. Any captures or preferences from that checkout can be copied separately if wanted.
+
+### Verify the installed app and start the service
+
+Run the installed app in the foreground as the deployment account.
+
+```bash
+cd "$HOME/pi-cam"
+.venv/bin/python main.py
+```
+
+Wait for Ready, press the shutter, and confirm a readable photo is saved. If fitted, check the PiOLED. Use Ctrl+C to release the camera and GPIO, then start the service.
 
 ```bash
 unit="pi-cam@$(id -un).service"
-sudo install -m 0644 deploy/pi-cam@.service /etc/systemd/system/pi-cam@.service
-sudo systemctl daemon-reload
-sudo systemd-analyze verify "$unit"
 sudo systemctl start "$unit"
-sudo systemctl status "$unit"
+systemctl status "$unit" --no-pager
+systemctl show "$unit" -p WorkingDirectory -p ExecStart
 ```
+
+Confirm both paths point into `/home/<username>/pi-cam`.
 
 ### View service logs over SSH
 
@@ -196,7 +244,34 @@ Replace `sdakin` with the username in the installed service name. This shows up 
 
 ### Verify capture and enable startup at boot
 
-Wait for the application's `Ready` log and verify that a button press creates a readable image in the selected format. Test `sudo systemctl stop "$unit"` during a capture when practical and check the journal for a saved image followed by a clean shutdown. Start the unit again and confirm it restores the saved format and can capture. Then enable it with `sudo systemctl enable "$unit"`. After a planned reboot, verify startup and capture again. Use `sudo systemctl disable --now "$unit"` to stop the service and remove boot startup.
+Wait for the application's `Ready` log and verify that a button press creates a readable image in the selected format. Test `sudo systemctl stop "$unit"` during a capture when practical and check the journal for a saved image followed by a clean shutdown. Start the unit again and confirm it restores the saved format and can capture.
+
+As the deployment account, enable startup at boot and check that systemd reports `enabled`.
+
+```bash
+unit="pi-cam@$(id -un).service"
+sudo systemctl enable "$unit"
+systemctl is-enabled "$unit"
+```
+
+When ready to test boot startup, run `sudo reboot`. Reconnect over SSH, check for `active (running)`, and look for `Ready` in the current boot's journal.
+
+```bash
+unit="pi-cam@$(id -un).service"
+systemctl status "$unit" --no-pager
+journalctl -u "$unit" -b -n 25 --no-pager
+```
+
+Press the shutter and confirm a readable photo is saved. If the PiOLED is enabled, check that the photo count increments.
+
+To disable startup on future boots while leaving the service running, use the commands below. The status should report `disabled`.
+
+```bash
+sudo systemctl disable "$unit"
+systemctl is-enabled "$unit"
+```
+
+Use `sudo systemctl disable --now "$unit"` to disable boot startup and stop the service immediately.
 
 On failure, systemd waits five seconds before restarting and allows three starts within 60 seconds. After fixing a fault that trips this limit, run `sudo systemctl reset-failed "$unit"` followed by `sudo systemctl start "$unit"`. On a normal stop, systemd sends SIGTERM so the worker can finish an accepted capture. It can force termination after 30 seconds if the app hangs. [systemd service lifecycle](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html)
 
@@ -214,7 +289,7 @@ The display uses 11 px text. The top line shows camera status. **Photos** shows 
 
 The startup INFO logs include Ready, Format, Saved, and Left even when the OLED is disabled.
 
-On the Pi 5, check that all three lines are legible, taking a photo increments the saved count, and a format change updates **Format** and the bracketed estimate. Verify that the screen clears on shutdown. Repeat on the Zero 2 WH before enabling the service.
+The final three-line display was verified on the Pi 5 with the 180° mount. If deploying with the display on the Zero 2 WH, check that all three lines are legible, taking a photo increments the saved count, and a format change updates **Format** and the bracketed estimate. Verify that the screen clears on shutdown before enabling the service.
 
 ## VS Code / Codex workflow
 

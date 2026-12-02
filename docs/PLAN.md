@@ -71,11 +71,11 @@ Camera Module 3 native still resolution is 4608 × 2592. Picamera2 configures a 
 | 3. Components | Button and camera controllers, TOML validation, and tests using a fake camera and mock GPIO |
 | 4. Integration | Worker, atomic admission, unique filenames, logging and lifecycle |
 | 5. Reliability | Acceptance matrix below; measure latency and idle resources |
-| 6. Deployment | Non-root systemd service and deployment guide. Verify foreground operation, service capture and shutdown, and boot startup on the Pi Zero 2 WH. |
+| 6. Deployment | Non-root systemd service and deployment guide. ZIP installation, startup at boot, and physical shutter capture verified on the Zero 2 WH. The Pi 5 service lifecycle was verified from the development checkout. |
 | 7. Capture format | RAW DNG default, JPG toggle on BCM 27, and saved preferences. Verify both formats, CLI and physical input, and restart restoration on the Pi 5. |
 | 8. I²C display | Three lines on the Adafruit 128×32 PiOLED showing status, active format, and saved and remaining photo counts. Verify readability and updates on the Pi 5. |
 
-The next checks on the Pi 5 are physical PiOLED verification and the BCM 27 format button. Then run the app in the foreground on the Zero 2 WH and complete the systemd startup, shutdown, and reboot checks for milestone 6.
+The remaining work includes the Pi 5 reliability checks, migrating the Pi 5 service to the ZIP-installed layout, and completing the remaining Zero 2 WH acceptance checks.
 
 Later work includes a full-resolution exposure bracket for merging in post-processing. Built-in sensor HDR is out of scope.
 
@@ -87,11 +87,11 @@ For milestone 3, the controllers and TOML validation are implemented. The simula
 
 For milestone 4, the README documents application startup and on-Pi checks. Integration tests use fake controllers to exercise admission, file publication, and shutdown without accessing hardware.
 
-For milestone 6, the Zero 2 WH setup was reported working. The [service template](../deploy/pi-cam@.service) runs under the deployment account and logs to the journal. It waits five seconds before restarting on failure, limits starts to three in 60 seconds, and allows up to 30 seconds after SIGTERM before forced termination. The [deployment guide](../README.md#milestone-6-deployment-on-raspberry-pi-zero-2-w) covers permissions and installation after foreground acceptance. Capture performance, memory use, and the service lifecycle still require verification on the Zero.
+For milestone 6, the user confirmed that the ZIP-deployed service started automatically after reboot on the Zero 2 WH and saved an image after a physical shutter press. Clean stop and restart, PiOLED behavior, capture performance, and memory use on the Zero remain to be recorded. The Pi 5 passed foreground capture, non-root systemd startup, service capture, clean shutdown, and restart. The user confirmed startup after reboot on the Pi 5. Those Pi 5 checks used the development checkout. The ZIP installer places the app in `/home/<username>/pi-cam` and installs the service template for that location. The [service template](../deploy/pi-cam@.service) runs under the deployment account and logs to the journal. It waits five seconds before restarting on failure, limits starts to three in 60 seconds, and allows up to 30 seconds after SIGTERM before forced termination. The [deployment guide](../README.md#milestone-6-deployment-on-raspberry-pi) covers ZIP installation and service verification.
 
-For milestone 7, the user reported that RAW and JPG capture and preference restoration worked on the Pi 5. Two DNGs reported 4608 × 2592 and were 23,888,608 bytes each. The physical BCM 27 toggle remains to be checked.
+For milestone 7, the user reported that RAW and JPG capture and preference restoration worked on the Pi 5. Two DNGs reported 4608 × 2592 and were 23,888,608 bytes each. The user also verified that the physical BCM 27 toggle works correctly. Milestone 7 is complete.
 
-For milestone 8, the display defaults to disabled. The user confirmed that the original four-line display worked on the Pi 5 and requested larger text. Simulated tests cover the three-line layout, startup status logs, counts, estimates, and display connection failure. Readability of the larger layout still needs a check on the Pi 5.
+Milestone 8 is complete. The user verified that the final three-line PiOLED display works as intended on the Pi 5 with the upside-down mount. The checked-in configuration enables the display with 180° rotation. Simulated tests cover the three-line layout, startup status logs, counts, estimates, and display connection failure.
 
 ## 7. Acceptance matrix
 
@@ -115,7 +115,7 @@ For milestone 8, the display defaults to disabled. The user confirmed that the o
 | Focus and exposure | Inspect near/far subjects and changing light |
 | Press-to-publication latency | Record minimum, median, and maximum for ten captures per format |
 | Idle resources | Record process CPU and resident memory in three five-second intervals after warmup |
-| Zero 2 WH service | Capture in the foreground first, then verify service startup, capture, clean shutdown, and startup after reboot |
+| Pi 5 and Zero 2 WH service | On each board, capture in the foreground first, then verify service startup, capture, clean shutdown, restart, and startup after reboot |
 
 Use dependency injection/fakes for deterministic state and failure tests; GPIO Zero mock pin factory may be used for GPIO-only tests. Actual camera and electrical timing require Pi hardware. Do not run competing camera applications simultaneously.
 
