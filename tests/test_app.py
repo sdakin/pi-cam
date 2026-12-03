@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier, Event, Thread
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from app_controller import AppController
 from capture_format import CaptureFormat, FormatPreference
@@ -34,7 +34,11 @@ class AppControllerTests(unittest.TestCase):
         self.started = Event()
         self.button.start.side_effect = lambda *_: self.started.set()
         self.camera = Mock()
-        self.camera.capture.side_effect = lambda path, _: path.write_bytes(b"finished jpeg")
+        def save_photo(path, _format):
+            path.write_bytes(b"finished jpeg")
+            return {}
+
+        self.camera.capture.side_effect = save_photo
         self.display = Mock()
         self.app = AppController(
             self.button,
@@ -113,12 +117,12 @@ class AppControllerTests(unittest.TestCase):
         self.assertEqual(
             [call.args for call in self.display.update.call_args_list],
             [
-                ("Ready", CaptureFormat.RAW),
-                ("Saving", CaptureFormat.RAW),
-                ("Ready", CaptureFormat.RAW),
-                ("Ready", CaptureFormat.JPG),
-                ("Saving", CaptureFormat.JPG),
-                ("Ready", CaptureFormat.JPG),
+                ("Ready", CaptureFormat.RAW, ""),
+                ("Saving", CaptureFormat.RAW, ""),
+                ("Ready", CaptureFormat.RAW, ""),
+                ("Ready", CaptureFormat.JPG, ""),
+                ("Saving", CaptureFormat.JPG, ""),
+                ("Ready", CaptureFormat.JPG, ""),
             ],
         )
         self.display.close.assert_called_once()
@@ -136,10 +140,10 @@ class AppControllerTests(unittest.TestCase):
         result.result(timeout=5)
         self.assertEqual(self.preference.load(), CaptureFormat.JPG)
         self.assertEqual(self.camera.capture.call_args.args[1], CaptureFormat.JPG)
-        self.display.update.assert_any_call("Format not saved", CaptureFormat.JPG)
+        self.display.update.assert_any_call("Format not saved", CaptureFormat.JPG, "")
 
     def test_command_line_format_is_restored_on_next_run(self):
-        def press_and_stop(shutter, _toggle):
+        def press_and_stop(shutter, _toggle, _meter):
             shutter()
             signal.raise_signal(signal.SIGTERM)
 
@@ -170,6 +174,7 @@ class AppControllerTests(unittest.TestCase):
             if not release.wait(timeout=5):
                 raise TimeoutError("Test did not release the camera")
             path.write_bytes(b"finished jpeg")
+            return {}
 
         self.camera.capture.side_effect = capture
         result, press = self.start_app()
@@ -199,6 +204,185 @@ class AppControllerTests(unittest.TestCase):
         photo = self.output / "20261129-143205.jpg"
         self.assertEqual(photo.read_bytes(), b"finished jpeg")
         self.assertEqual(list(self.output.iterdir()), [photo])
+
+    def start_standby_app(self):
+        standby_shown = Event()
+
+        def update(status, _format, _exposure):
+            if status == "Standby":
+                standby_shown.set()
+
+        self.display.update.side_effect = update
+        self.app = AppController(
+            self.button, self.camera, self.output, preference=self.preference,
+            display=self.display, standby_seconds=0.1,
+        )
+        result, press = self.start_app()
+        self.assertTrue(standby_shown.wait(timeout=5), "App did not enter Standby")
+        return result, press
+
+    def test_format_toggle_stays_in_standby_and_capture_requires_press_after_wake(self):
+        waking = Event()
+        release = Event()
+
+        def wake():
+            waking.set()
+            if not release.wait(timeout=5):
+                raise TimeoutError("Test did not release wake")
+            return 0.125, 2.0
+
+        self.camera.wake.side_effect = wake
+        result, press = self.start_standby_app()
+        self.addCleanup(release.set)
+        self.button.start.call_args.args[1]()
+        self.wait_until_ready()
+        self.assertEqual(self.preference.load(), CaptureFormat.RAW)
+        self.display.update.assert_any_call("Standby", CaptureFormat.RAW, "")
+        self.camera.wake.assert_not_called()
+
+        with self.assertLogs("app_controller", level="DEBUG") as logs:
+            press()
+            self.assertTrue(waking.wait(timeout=5))
+            self.display.update.assert_any_call("Waking up...", CaptureFormat.RAW, "")
+            self.camera.capture.assert_not_called()
+            press()
+            self.camera.close.assert_not_called()
+            release.set()
+            self.wait_until_ready()
+            self.display.update.assert_any_call("Ready", CaptureFormat.RAW, "")
+            self.camera.capture.assert_not_called()
+            self.assertEqual(list(self.output.iterdir()), [])
+            press()
+            self.app.request_stop()
+            result.result(timeout=5)
+
+        self.assertEqual(
+            [entry[0] for entry in self.camera.method_calls],
+            ["start", "enter_standby", "wake", "capture", "close"],
+        )
+        self.assertEqual(len(list(self.output.glob("*.dng"))), 1)
+        messages = [record.getMessage() for record in logs.records]
+        self.assertLess(messages.index("Camera waking up..."), messages.index("Camera ready"))
+        self.assertIn(
+            "Standby wake: stream restart 125.0 ms, warmup 2000.0 ms, press to ready",
+            "\n".join(logs.output),
+        )
+
+    def test_failed_wake_releases_camera_without_capture(self):
+        self.camera.wake.side_effect = OSError("restart failed")
+        result, press = self.start_standby_app()
+        press()
+        with self.assertRaisesRegex(RuntimeError, "Capture worker failed") as failure:
+            result.result(timeout=5)
+        self.assertIs(failure.exception.__cause__, self.camera.wake.side_effect)
+        self.camera.capture.assert_not_called()
+        self.camera.close.assert_called_once()
+
+    def test_meter_reading_is_replaced_by_saved_frame_exposure(self):
+        self.camera.meter.return_value = {
+            "ExposureTime": 8000, "AnalogueGain": 2, "DigitalGain": 1.2,
+        }
+
+        def capture(path, _format):
+            path.write_bytes(b"finished jpeg")
+            return {"ExposureTime": 66645, "AnalogueGain": 5, "DigitalGain": 1.5}
+
+        self.camera.capture.side_effect = capture
+        result, press = self.start_app()
+        self.display.update.assert_called_once_with("Ready", CaptureFormat.JPG, "")
+        self.button.start.call_args.args[2]()
+        self.wait_until_ready()
+        self.display.update.assert_called_with("Ready", CaptureFormat.JPG, "1/125  ISO 240")
+        self.camera.capture.assert_not_called()
+        with self.assertLogs("app_controller", level="DEBUG") as logs:
+            press()
+            self.wait_until_ready()
+        capture_logs = [
+            record for record in logs.records
+            if record.getMessage().startswith(("Captured exposure:", "Saved "))
+        ]
+        self.assertEqual(capture_logs[0].levelname, "INFO")
+        self.assertEqual(capture_logs[0].getMessage(), "Captured exposure: 1/15  ISO 750")
+        self.assertTrue(capture_logs[1].getMessage().startswith("Saved "))
+        self.display.update.assert_called_with("Ready", CaptureFormat.JPG, "1/15  ISO 750")
+        self.app.request_stop()
+        result.result(timeout=5)
+
+    def test_meter_wakes_from_standby_then_reads_without_saving(self):
+        self.camera.wake.return_value = (0.1, 2)
+        self.camera.meter.return_value = {
+            "ExposureTime": 1000000, "AnalogueGain": 4, "DigitalGain": 1,
+        }
+        result, _ = self.start_standby_app()
+        self.button.start.call_args.args[2]()
+        self.wait_until_ready()
+        self.display.update.assert_any_call("Waking up...", CaptureFormat.JPG, "")
+        self.display.update.assert_any_call("Ready", CaptureFormat.JPG, "1  ISO 400")
+        self.assertEqual(list(self.output.iterdir()), [])
+        self.app.request_stop()
+        result.result(timeout=5)
+        self.assertEqual(
+            [entry[0] for entry in self.camera.method_calls],
+            ["start", "enter_standby", "wake", "meter", "close"],
+        )
+
+    def test_press_while_stopping_the_stream_is_serviced_after_stop(self):
+        stopping = Event()
+        release = Event()
+
+        def stop_stream():
+            stopping.set()
+            if not release.wait(timeout=5):
+                raise TimeoutError("Test did not release stream stop")
+
+        self.camera.enter_standby.side_effect = stop_stream
+        self.camera.wake.return_value = (0, 0)
+        self.app = AppController(
+            self.button, self.camera, self.output, preference=self.preference,
+            standby_seconds=0.01,
+        )
+        result, press = self.start_app()
+        self.addCleanup(release.set)
+        self.assertTrue(stopping.wait(timeout=5))
+        press()
+        press()
+        self.camera.wake.assert_not_called()
+        self.app.request_stop()
+        release.set()
+        result.result(timeout=5)
+        self.camera.wake.assert_called_once()
+        self.camera.capture.assert_not_called()
+
+    def test_command_line_standby_timeout_overrides_config(self):
+        self.settings = Config(
+            self.settings.gpio, self.settings.camera, self.output, "INFO", standby_seconds=25,
+        )
+        args = ["--config", str(self.config_path)]
+        with (
+            patch("main.load_config", return_value=self.settings),
+            patch("main.logging.basicConfig"),
+            patch("main.AppController") as app,
+        ):
+            self.assertEqual(main(args), 0)
+            self.assertEqual(main([*args, "--standby-seconds", "0"]), 0)
+            self.assertEqual(main([*args, "--standby-seconds", "5.5"]), 0)
+        self.assertEqual(
+            [entry.kwargs["standby_seconds"] for entry in app.call_args_list], [25, 0, 5.5],
+        )
+
+    def test_command_line_warmup_overrides_config(self):
+        with (
+            patch("main.load_config", return_value=self.settings),
+            patch("main.logging.basicConfig"),
+            patch("main.AppController"),
+            patch("main.CameraController") as camera,
+        ):
+            self.assertEqual(main([]), 0)
+            self.assertEqual(main(["--warmup-seconds", "1.25"]), 0)
+            self.assertEqual(main(["--warmup-seconds", "0"]), 0)
+        self.assertEqual(
+            [entry.args[0].warmup_seconds for entry in camera.call_args_list], [0, 1.25, 0],
+        )
 
     def test_same_second_photos_preserve_existing_files(self):
         result, press = self.start_app()

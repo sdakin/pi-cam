@@ -1,19 +1,43 @@
 """Render camera status on an optional 128x32 SSD1306 PiOLED."""
 
 import logging
+import math
 import os
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from shutil import disk_usage
 from threading import Condition, Thread
+from typing import NamedTuple
 
 from capture_format import CaptureFormat
 
 logger = logging.getLogger(__name__)
 DISPLAY_SIZE = (128, 32)
 BYTES_PER_SHOT = {CaptureFormat.RAW: 23_888_608, CaptureFormat.JPG: 2_500_000}
-DisplayRows = tuple[str, str, str]
+
+
+class DisplayRows(NamedTuple):
+    top: str
+    middle: str
+    bottom: str
+    format_label: str = ""
+
+
+def exposure_text(metadata: Mapping[str, object]) -> str:
+    """Format shutter time and the Picamera2 JPEG-style ISO estimate."""
+    fields = []
+    shutter = metadata.get("ExposureTime")
+    if isinstance(shutter, (int, float)) and math.isfinite(shutter) and shutter > 0:
+        seconds = shutter / 1_000_000
+        fields.append(f"1/{round(1 / seconds)}" if seconds <= 0.5 else f"{seconds:.3g}")
+    analogue = metadata.get("AnalogueGain")
+    digital = metadata.get("DigitalGain")
+    if isinstance(analogue, (int, float)) and isinstance(digital, (int, float)):
+        iso = (analogue * digital) * 100
+        if math.isfinite(iso) and iso >= 1:
+            fields.append(f"ISO {int(iso)}")
+    return "  ".join(fields)
 
 
 def _storage_counts(output_dir: Path, capture_format: CaptureFormat) -> tuple[int, int]:
@@ -53,10 +77,20 @@ def open_pioled(rotation: int = 0) -> Iterator[Callable[[DisplayRows], None]]:
         def show(rows: DisplayRows) -> None:
             frame = Image.new("1", DISPLAY_SIZE)
             draw = ImageDraw.Draw(frame)
-            for baseline, line, line_font in zip(baselines, rows, (font, font, font)):
+            single_line = not rows.top and not rows.bottom
+            for baseline, line in zip(baselines, (rows.top, rows.middle, rows.bottom)):
+                if not line:
+                    continue
+                line_font = font
                 while line_font.getbbox(line, anchor="ls")[2] > DISPLAY_SIZE[0]:
                     line_font = line_font.font_variant(size=line_font.size - 1)
-                draw.text((0, baseline), line, font=line_font, fill=1, anchor="ls")
+                x, anchor = (DISPLAY_SIZE[0] // 2, "ms") if single_line else (0, "ls")
+                draw.text((x, baseline), line, font=line_font, fill=1, anchor=anchor)
+            if rows.format_label:
+                draw.text(
+                    (DISPLAY_SIZE[0] - 1, baselines[0]), rows.format_label,
+                    font=font, fill=1, anchor="rs",
+                )
             device.display(frame)
 
         try:
@@ -77,7 +111,7 @@ class DisplayController:
         self._output_dir = output_dir
         self._open_display = open_display
         self._condition = Condition()
-        self._state = ("Starting", CaptureFormat.RAW)
+        self._state = ("Starting", CaptureFormat.RAW, "")
         self._dirty = True
         self._closed = False
         self._worker = Thread(target=self._run, name="pioled")
@@ -86,9 +120,9 @@ class DisplayController:
         self.update("Starting", capture_format)
         self._worker.start()
 
-    def update(self, status: str, capture_format: CaptureFormat) -> None:
+    def update(self, status: str, capture_format: CaptureFormat, exposure: str = "") -> None:
         with self._condition:
-            self._state = (status, capture_format)
+            self._state = (status, capture_format, exposure)
             self._dirty = True
             self._condition.notify()
 
@@ -107,10 +141,14 @@ class DisplayController:
                         self._condition.wait_for(lambda: self._dirty or self._closed, timeout=5)
                         if self._closed:
                             return
-                        status, capture_format = self._state
+                        status, capture_format, exposure = self._state
                         self._dirty = False
-                    saved, left = _storage_counts(self._output_dir, capture_format)
-                    rows = status, f"Format  {capture_format.upper()}", f"Photos {saved} [{left}]"
+                    if status in ("Standby", "Waking up..."):
+                        rows = DisplayRows("", status, "")
+                    else:
+                        saved, left = _storage_counts(self._output_dir, capture_format)
+                        format_label = capture_format.upper() if status == "Ready" else ""
+                        rows = DisplayRows(status, exposure, f"Photos {saved} [{left}]", format_label)
                     if rows != previous:
                         show(rows)
                         previous = rows

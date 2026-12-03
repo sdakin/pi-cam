@@ -48,10 +48,22 @@ class DisplayTests(unittest.TestCase):
         with patch("display_controller.disk_usage", return_value=Mock(free=50_000_000)):
             display.start(CaptureFormat.RAW)
             self.addCleanup(display.close)
-            self.assertEqual(frames.get(timeout=5), ("Starting", "Format  RAW", "Photos 0 [2]"))
+            self.assertEqual(frames.get(timeout=5), ("Starting", "", "Photos 0 [2]", ""))
             (self.output / "frame.jpg").touch()
+            display.update("Standby", CaptureFormat.RAW)
+            self.assertEqual(frames.get(timeout=5), ("", "Standby", "", ""))
+            display.update("Waking up...", CaptureFormat.RAW)
+            self.assertEqual(frames.get(timeout=5), ("", "Waking up...", "", ""))
             display.update("Ready", CaptureFormat.JPG)
-            self.assertEqual(frames.get(timeout=5), ("Ready", "Format  JPG", "Photos 1 [20]"))
+            self.assertEqual(frames.get(timeout=5), ("Ready", "", "Photos 1 [20]", "JPG"))
+            display.update("Ready", CaptureFormat.RAW, "1/125  ISO 240")
+            self.assertEqual(
+                frames.get(timeout=5), ("Ready", "1/125  ISO 240", "Photos 1 [2]", "RAW"),
+            )
+            display.update("Saving", CaptureFormat.RAW, "1/125  ISO 240")
+            self.assertEqual(
+                frames.get(timeout=5), ("Saving", "1/125  ISO 240", "Photos 1 [2]", ""),
+            )
             display.close()
         self.assertTrue(closed.is_set())
 

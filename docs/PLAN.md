@@ -4,7 +4,7 @@
 
 Development hardware is a Raspberry Pi 5 with Camera Module 3 (IMX708) on CAM0. The final target is a Raspberry Pi Zero 2 WH with a Camera Module 3 NoIR on its CSI connector. Use Raspberry Pi OS Lite for deployment, Python 3.11+, and apt-provided GPIO Zero, lgpio, and Picamera2/libcamera. Develop via VS Code Remote SSH from Windows in small reviewed increments. The app runs headless with an optional PiOLED status display. Deploy it under systemd for unattended boot after foreground acceptance on the Zero.
 
-Each accepted shutter press produces one RAW DNG or JPEG. Holding either button produces no repeats. RAW is the first-run default. The optional second button toggles the format, and the app restores the saved preference at startup. The camera stays streaming from startup to shutdown across both formats. Continuous autofocus is required, and auto exposure and auto white balance are enabled by default. The app discards button presses during capture or a format save.
+Each shutter press accepted in READY produces one RAW DNG or JPEG. Holding either button produces no repeats. RAW is the first-run default. The optional second button toggles the format, and the app restores the saved preference at startup. The camera keeps one configured session across both formats and stops streaming in Standby. Continuous autofocus runs while streaming, and auto exposure and auto white balance are enabled by default. The app discards button presses during wake, capture, or a format save.
 
 ## 2. Hardware and wiring
 
@@ -16,6 +16,8 @@ Shut down the Pi and disconnect power before wiring. Locate physical pin 1 using
 | Shutter button | NO | 11 | BCM 17 |
 | Format selector button | COM | 14 | GND |
 | Format selector button | NO | 13 | BCM 27 |
+| Meter button | COM | 20 | GND |
+| Meter button | NO | 15 | BCM 22 |
 | Adafruit PiOLED | Power | 1 | 3.3 V |
 | Adafruit PiOLED | SDA | 3 | BCM 2 |
 | Adafruit PiOLED | SCL | 5 | BCM 3 |
@@ -25,7 +27,7 @@ Use passive, normally-open momentary switches. Connect COM and NO and leave NC a
 
 Seat the 128×32 PiOLED on physical pins 1–6 with its pin 1 aligned to the Pi header's pin 1. The display uses I²C bus 1 at address `0x3c`. Enable I²C and set `display.enabled = true` in `config.toml` to use it. Set `display.rotation = 180` if the mounted display faces the viewer upside down. [PiOLED setup](../README.md#optional-pioled-setup)
 
-![GPIO header and wiring for the shutter, format selector, and PiOLED](gpio.svg)
+![GPIO header and wiring for the shutter, format selector, wake/meter button, and PiOLED](gpio.svg)
 
 ![Debounce timing](debounce.svg)
 
@@ -33,9 +35,9 @@ Seat the 128×32 PiOLED on physical pins 1–6 with its pin 1 aligned to the Pi 
 
 ![JPEG capture path from the shutter button](architecture.svg)
 
-- `button_controller.py` owns the shutter and optional format inputs through GPIO Zero and a shared lgpio pin factory. It forwards debounced press events and detaches both callbacks at shutdown.
+- `button_controller.py` owns the shutter and optional format and meter inputs through GPIO Zero and a shared lgpio pin factory. It forwards debounced press events and detaches the callbacks at shutdown.
 - `camera_controller.py` owns the Picamera2 session, configures both still streams, and serializes captures and hardware cleanup. It writes to the path supplied by the caller and returns frame metadata.
-- `app_controller.py` owns lifecycle, button admission, temporary capture files, and error handling. One worker serializes captures and format saves.
+- `app_controller.py` owns lifecycle, button admission, temporary capture files, and error handling. One worker serializes captures, metering, and format saves.
 - `capture_format.py` maps RAW and JPG to their file extensions and loads and atomically saves the selected format.
 - `config.py` validates TOML and resolves relative capture paths from the configuration file's directory.
 - `display_controller.py` formats status and storage information. When enabled, its own worker scans the capture directory and writes to the PiOLED.
@@ -43,17 +45,19 @@ Seat the 128×32 PiOLED on physical pins 1–6 with its pin 1 aligned to the Pi 
 
 ## 4. Lifecycle and concurrency
 
-![Lifecycle for a shutter capture](states.svg)
+![Lifecycle for a shutter capture while streaming](states.svg)
 
 Startup loads the format preference, checks that the capture directory supports hard links, and starts the display worker if enabled. The camera controller enumerates cameras, validates the configured Picamera2 index, opens and configures the camera, then starts streaming and waits for the configured warmup (two seconds by default). The app then registers the button callbacks. A button held at startup must be released before a new press is accepted. Once ready, the app logs the active format, saved count, and shots-left estimate at INFO, even with the display disabled. A startup failure in a required component logs the error, releases acquired resources, and exits nonzero.
 
-Both callbacks reserve the worker under the same lock, so only one capture or format change can be accepted while READY. For capture, the worker writes the selected format to a temporary file in the capture directory and publishes it atomically with a hard link. Names use local capture-start time as `YYYYMMDD-HHMMSS` with a `.dng` or `.jpg` extension. If the destination exists, the worker tries `-02`, `-03`, and so on before the extension. Picamera2 uses `queue=False` to avoid reusing a buffered frame.
+Both callbacks reserve the worker under the same lock, so only one capture, wake, or format change can be accepted while READY or in Standby. For capture, the worker writes the selected format to a temporary file in the capture directory and publishes it atomically with a hard link. Names use local capture-start time as `YYYYMMDD-HHMMSS` with a `.dng` or `.jpg` extension. If the destination exists, the worker tries `-02`, `-03`, and so on before the extension. Picamera2 uses `queue=False` to avoid reusing a buffered frame.
+
+After the idle timeout (60 seconds by default), the worker stops the camera stream and shows `Standby`. The timeout starts when the app becomes ready and resets when an accepted operation finishes while streaming. The first shutter press reserves a wake. The worker shows `Waking up...`, reapplies the configured autofocus, exposure and white balance controls, restarts the same stream, then waits for warmup before returning to `Ready`. Both `Standby` and `Waking up...` use only the middle display row. A new shutter press in READY takes the photo. The `--warmup-seconds` launch option overrides the configured warmup for both startup and wake. A format change in Standby keeps the stream stopped. Stream stop or restart failures are fatal and trigger the normal resource cleanup.
 
 The worker logs the saved path and elapsed time. At DEBUG level it also logs the time from press admission to final image publication. It cleans up the temporary file and returns to READY after success or an application-side storage error unless shutdown is requested. Errors raised by Picamera2 during capture are fatal because the stream may be unusable after a failed request. The application stops, releases hardware, and exits nonzero.
 
 The worker atomically saves a format change before making it active. A failed save preserves the previous format and logs the error. An explicit `--format raw` or `--format jpg` saves the chosen format at startup. The preference lives beside the TOML file as `config.toml.preferences` for the default configuration.
 
-The optional display uses three rows. Status is first, then Format, then `Photos <saved> [<left>]`. Text is 11 px by default. At 180°, fixed row positions move the layout up one pixel, and the status row uses 10 px to fit. The saved count includes visible regular `.jpg`, `.jpeg`, and `.dng` files directly in the capture directory. The bracketed estimate divides available bytes on that filesystem by 23,888,608 for RAW or 2,500,000 for JPG and rounds down. The display refreshes on status updates and checks for external storage changes every five seconds. A display failure is logged and capture continues.
+The optional display shows status on the top left, with `RAW` or `JPG` on the top right while Ready. The middle row starts blank. A meter press samples frame metadata, waking the camera first if needed. A successful capture replaces the reading with the saved frame's shutter speed and estimated ISO. Standby clears the exposure reading. The bottom row shows `Photos <saved> [<left>]`. The saved count includes visible regular `.jpg`, `.jpeg`, and `.dng` files directly in the capture directory. The bracketed estimate divides available bytes on that filesystem by 23,888,608 for RAW or 2,500,000 for JPG and rounds down. The display refreshes on status updates and checks for external storage changes every five seconds. A display failure is logged and capture continues.
 
 SIGINT and SIGTERM stop admission and wake the worker. The app detaches and closes the GPIO inputs, lets the worker finish any accepted capture or format save, then joins it before closing the camera. It then shuts down the optional display worker. Hardware I/O and thread joins run outside the state lock. A hung camera call can delay shutdown.
 
@@ -74,6 +78,8 @@ Camera Module 3 native still resolution is 4608 × 2592. Picamera2 configures a 
 | 6. Deployment | Non-root systemd service and deployment guide. ZIP installation, startup at boot, and physical shutter capture verified on the Zero 2 WH. The Pi 5 service lifecycle was verified from the development checkout. |
 | 7. Capture format | RAW DNG default, JPG toggle on BCM 27, and saved preferences. Verify both formats, CLI and physical input, and restart restoration on the Pi 5. |
 | 8. I²C display | Three lines on the Adafruit 128×32 PiOLED showing status, active format, and saved and remaining photo counts. Verify readability and updates on the Pi 5. |
+| 9. Camera Standby | Configurable idle timeout with a 60-second default. Verify separate wake and capture presses, first-shot quality, wake latency, and idle power on the Zero 2 WH. |
+| 10. Exposure meter | Optional BCM 22 button wakes and meters from Standby or meters while Ready. Verify live and saved-frame exposure readings on the PiOLED. |
 
 The remaining work includes the Pi 5 reliability checks, migrating the Pi 5 service to the ZIP-installed layout, and completing the remaining Zero 2 WH acceptance checks.
 
@@ -99,7 +105,7 @@ Milestone 8 is complete. The user verified that the final three-line PiOLED disp
 |---|---|
 | Single deliberate press | Exactly one readable 4608 x 2592 image in the selected format |
 | Format toggle and restart | The next capture uses the new format, and a restart restores it |
-| PiOLED | Three readable lines with status first. The saved count increments after capture, and Format and the bracketed estimate update after a toggle. |
+| PiOLED | The top-right format appears while Ready. The middle row shows live or saved-frame exposure after metering or capture. The saved count increments after capture and the bracketed estimate updates after a format toggle. |
 | Missing PiOLED with display enabled | Display error logged and capture continues |
 | Hold for 5 seconds | One image; release creates none |
 | Repeated separate presses when READY | One image per accepted press; unique paths |

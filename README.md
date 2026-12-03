@@ -53,9 +53,9 @@ The checked-in `config.toml` enables the Adafruit 128×32 PiOLED with 180° rota
    rotation = 180
    ```
 
-   Keep `rotation = 180` for an upside-down mount or set `rotation = 0` for an upright mount. At 180°, the layout raises all three rows by one pixel in reading orientation and uses 10 px for the status row to keep it fully visible. Restart the app or service after changing the setting.
+   Keep `rotation = 180` for an upside-down mount or set `rotation = 0` for an upright mount. Restart the app or service after changing the setting.
 
-6. **Test as the deployment user.** From the project directory, run `.venv/bin/python main.py` without sudo. When the app is ready, the OLED should show **Ready**, **Format**, and **Photos**. If the screen stays blank, look for `PiOLED display unavailable for this session` and the error beneath it. For a permission error, compare the group on `/dev/i2c-1` with the groups listed by `id` for the app's account.
+6. **Test as the deployment user.** From the project directory, run `.venv/bin/python main.py` without sudo. The OLED should show **Ready** and **RAW** or **JPG** on the top row, a blank middle row, and **Photos** on the bottom row. If the screen stays blank, look for `PiOLED display unavailable for this session` and the error beneath it. For a permission error, compare the group on `/dev/i2c-1` with the groups listed by `id` for the app's account.
 
 ## Hardware checks (before coding)
 
@@ -135,6 +135,22 @@ On the Pi, check that a deliberate press produces one readable 4608 × 2592 imag
 
 Storage setup failures stop startup. If staging or publication fails during a session, the application logs the error and returns to ready. An error reported by Picamera2 during capture stops the application with a nonzero exit status. A hung camera call can delay shutdown until the call returns.
 
+## Camera Standby
+
+After 60 seconds of inactivity, the app stops the frame stream and shows `Standby` on the middle row of the optional PiOLED, with the other rows blank. The Pi stays on and the camera stays configured. The first shutter press shows `Waking up...` on the middle row, restarts the stream, and waits for warmup. When all three `Ready` rows return, press the shutter again to take a photo. Extra presses during wake or capture are discarded. A format change while streaming resets the idle timer. In Standby, the format button still changes RAW/JPG and the stream stays stopped.
+
+Set `camera.standby_seconds` in `config.toml` for a persistent setting. Pass `--standby-seconds SECONDS` to override it for one launch. The default is 60 if both settings are absent. Use 0 in either setting to keep streaming throughout the session.
+
+```bash
+.venv/bin/python main.py --standby-seconds 10 --warmup-seconds 2
+```
+
+Pass `--warmup-seconds SECONDS` to override `camera.warmup_seconds` for one launch. This applies at startup and when waking from Standby. The checked-in value is two seconds.
+
+The journal logs `Entering standby mode: camera stopped` after the stream stops, `Camera waking up...` before restart, and `Camera ready` after warmup.
+
+For the on-Pi comparison, use a short timeout and set `logging.level = "DEBUG"`. Take a shot while `Ready`, then wait for `Standby`, change the subject distance or lighting, and press once to wake. The `Standby wake` log reports stream restart, warmup, and time from press admission to readiness. Press again when `Ready` appears and compare the separate press-to-publication timing. Repeat for RAW and JPG and inspect the first shot's focus, exposure, and white balance. Compare steady battery draw in `Ready` and `Standby` using an inline power meter.
+
 ## Capture format and preference
 
 The first launch defaults to RAW DNG. An explicit `--format raw` or `--format jpg` saves that choice at startup. Launching without `--format` restores the choice from the sibling preferences file, `config.toml.preferences` for the default TOML. The application account needs write access to the configuration directory to save changes. If the preferences file contains an invalid value, an explicit `--format` can replace it.
@@ -150,11 +166,11 @@ Test without a second button by running each line in turn. Wait for `Ready`, pre
 
 Expect DNG on the first two runs and JPG on the last two. Open a DNG in a RAW reader and verify 4608 × 2592 resolution. Record its file size and capture latency.
 
-For the format button, power down before wiring NO to BCM 27 (physical pin 13) and COM to GND (physical pin 14). It uses the configured pull-up and 50 ms debounce. Press it while the app is ready. The log reports the selected format after it is saved. The camera stays streaming. Presses during capture or a preference write are discarded. If saving fails, the previous format stays active. Leave the input unwired until the button is available, or omit `gpio.format_pin` to disable the input.
+For the format button, power down before wiring NO to BCM 27 (physical pin 13) and COM to GND (physical pin 14). It uses the configured pull-up and 50 ms debounce. Press it while the app is Ready or in Standby. The log reports the selected format after it is saved. Presses during wake, capture, or a preference write are discarded. If saving fails, the previous format stays active. Leave the input unwired until the button is available, or omit `gpio.format_pin` to disable the input.
 
 ## Milestone 5 reliability checks
 
-Set `logging.level` to `"DEBUG"` in the TOML configuration, start the application, and wait for `Ready`. Take ten deliberate photos with a pause between presses. Record the minimum, median, and maximum of the `Press to DNG publication` or `Press to JPEG publication` values for the selected format. This timing starts when the application accepts a press after GPIO debounce and ends when the finished image becomes visible under its final filename.
+Set `logging.level` to `"DEBUG"` in the TOML configuration, start the application with `--standby-seconds 0`, and wait for `Ready`. Take ten deliberate photos with a pause between presses. Record the minimum, median, and maximum of the `Press to DNG publication` or `Press to JPEG publication` values for the selected format. This timing starts when the application accepts a press after GPIO debounce and ends when the finished image becomes visible under its final filename.
 
 To measure idle CPU and resident memory, leave the application running after warmup with no button activity. Find its PID and collect three five-second samples, discarding the first `top` display:
 
@@ -275,21 +291,25 @@ Use `sudo systemctl disable --now "$unit"` to disable boot startup and stop the 
 
 On failure, systemd waits five seconds before restarting and allows three starts within 60 seconds. After fixing a fault that trips this limit, run `sudo systemctl reset-failed "$unit"` followed by `sudo systemctl start "$unit"`. On a normal stop, systemd sends SIGTERM so the worker can finish an accepted capture. It can force termination after 30 seconds if the app hangs. [systemd service lifecycle](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html)
 
-## Milestone 8 PiOLED status display
+## PiOLED and exposure meter
 
 Complete the [PiOLED setup](#optional-pioled-setup) before these display checks. If the app cannot open an enabled display, it logs the problem and continues capturing.
 
 ```text
-Ready
-Format  RAW
+Ready             RAW
+1/125  ISO 240
 Photos 127 [830]
 ```
+
+With power disconnected, wire the optional meter switch NO to BCM 22 (physical pin 15) and COM to GND (physical pin 20). The checked-in configuration sets `gpio.meter_pin = 22` and applies the same internal pull-up and 50 ms debounce as the other switches. Omit `gpio.meter_pin` to disable the input.
+
+Press the meter button while Ready to show shutter speed and estimated ISO from a live frame. In Standby, one press wakes the camera and takes the reading after warmup. The meter also writes its reading to the journal. A successful photo replaces the reading with exposure values from the saved frame. The middle row starts blank and clears when entering Standby. The top-right format label appears only while Ready.
 
 The display uses 11 px text. The top line shows camera status. **Photos** shows the saved count followed by the estimated shots left in brackets. The saved count includes visible regular JPG, JPEG, and DNG files directly in the capture directory. The estimate uses free space on that filesystem and budgets 23,888,608 bytes per RAW and 2,500,000 bytes per JPG. The estimate is approximate, especially for JPG. The screen refreshes after capture or format changes and checks for external file or disk-space changes every five seconds.
 
 The startup INFO logs include Ready, Format, Saved, and Left even when the OLED is disabled.
 
-The final three-line display was verified on the Pi 5 with the 180° mount. If deploying with the display on the Zero 2 WH, check that all three lines are legible, taking a photo increments the saved count, and a format change updates **Format** and the bracketed estimate. Verify that the screen clears on shutdown before enabling the service.
+On the Pi, verify that metering in Ready and Standby leaves the photo count unchanged. Take a photo and compare the middle row with the saved frame's shutter time and ISO, allowing for display rounding and format-specific ISO encoding. Check that toggling RAW/JPG updates the top-right label and the bracketed estimate, and that the screen clears on shutdown.
 
 ## VS Code / Codex workflow
 

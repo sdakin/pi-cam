@@ -200,6 +200,31 @@ class CameraControllerTests(unittest.TestCase):
         self.assertEqual(context.__exit__.call_count, 2)
         self.camera.start.assert_called_once()
 
+    def test_standby_restarts_same_configuration_and_reapplies_controls(self):
+        self.controller.start()
+        self.controller.enter_standby()
+        with self.assertRaisesRegex(RuntimeError, "Standby"):
+            self.controller.capture(Path("asleep.tmp"))
+        with self.assertRaisesRegex(RuntimeError, "not streaming"):
+            self.controller.meter()
+        self.controller.wake()
+        self.assertIs(self.controller.meter(), self.camera.capture_metadata.return_value)
+        self.controller.capture(Path("awake.tmp"))
+        self.controller.close()
+
+        self.open_camera.assert_called_once_with(2)
+        self.camera.configure.assert_called_once()
+        self.assertEqual(self.wait.call_args_list, [call(2.0), call(2.0)])
+        self.camera.assert_has_calls([
+            call.start(show_preview=False),
+            call.stop(),
+            call.set_controls({"AfMode": self.continuous_af, "AeEnable": True, "AwbEnable": True}),
+            call.start(show_preview=False),
+            call.capture_metadata(),
+            call.capture_file("awake.tmp", format="jpeg"),
+            call.close(),
+        ])
+
     def test_closes_camera_when_warmup_fails_and_can_retry(self):
         self.wait.side_effect = RuntimeError("warmup failed")
         with self.assertRaisesRegex(RuntimeError, "warmup failed"):

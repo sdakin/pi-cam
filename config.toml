@@ -1,6 +1,7 @@
 [gpio]
 pin = 17
 format_pin = 27
+meter_pin = 22
 pull_up = true
 debounce_seconds = 0.05
 [camera]
@@ -8,6 +9,7 @@ index = 0 # Verify against rpicam-hello --list-cameras
 width = 4608
 height = 2592
 warmup_seconds = 2.0
+standby_seconds = 60.0 # Set to 0 to leave the stream running
 autofocus = "continuous"
 auto_exposure = true
 auto_white_balance = true

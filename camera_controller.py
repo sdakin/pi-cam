@@ -4,7 +4,7 @@ import logging
 from collections.abc import Callable
 from pathlib import Path
 from threading import Lock
-from time import sleep
+from time import monotonic, sleep
 from typing import TYPE_CHECKING, Any
 
 from capture_format import CaptureFormat
@@ -47,6 +47,8 @@ class CameraController:
         self._wait = wait
         self._lock = Lock()
         self._camera: Picamera2 | None = None
+        self._streaming = False
+        self._controls: dict[str, Any] = {}
 
     def start(self) -> None:
         """Open, configure, start and warm up the camera."""
@@ -56,15 +58,19 @@ class CameraController:
 
             camera, continuous = self._open_camera(self._config.index)
             try:
-                self._configure(camera, continuous)
+                settings = self._configure(camera, continuous)
                 camera.start(show_preview=False)
                 self._wait(self._config.warmup_seconds)
             except BaseException:
                 camera.close()
                 raise
             self._camera = camera
+            self._controls = settings
+            self._streaming = True
 
-    def _configure(self, camera: "Picamera2", continuous: "controls.AfModeEnum") -> None:
+    def _configure(
+        self, camera: "Picamera2", continuous: "controls.AfModeEnum"
+    ) -> dict[str, Any]:
         if camera.sensor_resolution != self._config.size:
             raise RuntimeError(
                 f"Expected native resolution {self._config.size}, got {camera.sensor_resolution}"
@@ -97,6 +103,28 @@ class CameraController:
             size, raw["format"], active.get("sensor"),
         )
         camera.options["quality"] = self._config.jpeg_quality
+        return settings
+
+    def enter_standby(self) -> None:
+        """Stop the stream while retaining the configured session."""
+        with self._lock:
+            if self._camera is None or not self._streaming:
+                raise RuntimeError("Camera is not streaming")
+            self._camera.stop()
+            self._streaming = False
+
+    def wake(self) -> tuple[float, float]:
+        """Restart the configured stream and return restart and warmup seconds."""
+        with self._lock:
+            if self._camera is None or self._streaming:
+                raise RuntimeError("Camera is not in Standby")
+            started = monotonic()
+            self._camera.set_controls(self._controls)
+            self._camera.start(show_preview=False)
+            streaming = monotonic()
+            self._wait(self._config.warmup_seconds)
+            self._streaming = True
+            return streaming - started, monotonic() - streaming
 
     def capture(
         self, path: Path, capture_format: CaptureFormat = CaptureFormat.JPG
@@ -105,11 +133,20 @@ class CameraController:
         with self._lock:
             if self._camera is None:
                 raise RuntimeError("Camera is not started")
+            if not self._streaming:
+                raise RuntimeError("Camera is in Standby")
             if capture_format is CaptureFormat.RAW:
                 with self._camera.captured_request() as request:
                     request.save_dng(str(path))
                     return request.get_metadata()
             return self._camera.capture_file(str(path), format="jpeg")
+
+    def meter(self) -> dict[str, Any]:
+        """Read a streaming frame's metadata without saving its image."""
+        with self._lock:
+            if self._camera is None or not self._streaming:
+                raise RuntimeError("Camera is not streaming")
+            return self._camera.capture_metadata()
 
     def close(self) -> None:
         """Wait for any capture to finish, then stop and release the camera."""
@@ -118,3 +155,4 @@ class CameraController:
                 # Picamera2.close() stops the stream before releasing the camera.
                 self._camera.close()
                 self._camera = None
+                self._streaming = False

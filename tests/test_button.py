@@ -76,7 +76,7 @@ class GpioDiagnosticTests(unittest.TestCase):
 
 
 class ButtonControllerTests(unittest.TestCase):
-    def test_format_button_uses_separate_pin_and_press_callback(self):
+    def test_buttons_use_separate_pins_and_press_callbacks(self):
         from gpiozero.pins.mock import MockFactory
 
         factory = MockFactory()
@@ -84,19 +84,26 @@ class ButtonControllerTests(unittest.TestCase):
         controller = ButtonController(
             GpioConfig(17, True, 0.05),
             format_gpio=GpioConfig(27, True, 0.05),
+            meter_gpio=GpioConfig(22, True, 0.05),
             pin_factory=factory,
         )
         self.addCleanup(controller.close)
         events = []
-        controller.start(lambda: events.append("shutter"), lambda: events.append("format"))
-        for number in (27, 17):
+        controller.start(
+            lambda: events.append("shutter"),
+            lambda: events.append("format"),
+            lambda: events.append("meter"),
+        )
+        for number in (27, 22, 17):
             pin = factory.pin(number)
+            self.assertEqual(pin.pull, "up")
+            self.assertEqual(pin.bounce, 0.05)
             pin.drive_low()
             pin.drive_low()
             pin.drive_high()
-        self.assertEqual(events, ["format", "shutter"])
+        self.assertEqual(events, ["format", "meter", "shutter"])
         controller.close()
-        for number in (27, 17):
+        for number in (27, 22, 17):
             self.assertIsNone(factory.pin(number).when_changed)
 
     def test_held_at_startup_requires_release_and_new_press(self):

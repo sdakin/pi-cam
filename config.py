@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 NATIVE_SIZE = (4608, 2592)
+DEFAULT_STANDBY_SECONDS = 60.0
 
 
 class ConfigError(ValueError):
@@ -39,6 +40,8 @@ class Config:
     format_gpio: GpioConfig | None = None
     display_enabled: bool = False
     display_rotation: int = 0
+    standby_seconds: float = DEFAULT_STANDBY_SECONDS
+    meter_gpio: GpioConfig | None = None
 
 
 def _field(data: dict[str, Any], section: str, key: str, *types: type) -> Any:
@@ -79,6 +82,16 @@ def _validate(data: dict[str, Any], base_dir: Path) -> Config:
                 "gpio.format_pin must be a BCM header pin from 2 through 27 distinct from gpio.pin"
             )
         format_gpio = GpioConfig(format_pin, gpio.pull_up, gpio.debounce_seconds)
+    meter_gpio = None
+    if "meter_pin" in data["gpio"]:
+        meter_pin = _field(data, "gpio", "meter_pin", int)
+        if not 2 <= meter_pin <= 27 or meter_pin == pin or (
+            format_gpio is not None and meter_pin == format_gpio.pin
+        ):
+            raise ConfigError(
+                "gpio.meter_pin must be a BCM header pin from 2 through 27 distinct from other buttons"
+            )
+        meter_gpio = GpioConfig(meter_pin, gpio.pull_up, gpio.debounce_seconds)
 
     index = _field(data, "camera", "index", int)
     if index < 0:
@@ -118,9 +131,17 @@ def _validate(data: dict[str, Any], base_dir: Path) -> Config:
         display_rotation = _field(data, "display", "rotation", int)
         if display_rotation not in (0, 180):
             raise ConfigError("display.rotation must be 0 or 180 degrees")
-    if display_enabled and (pin in (2, 3) or (format_gpio and format_gpio.pin in (2, 3))):
+    if display_enabled and any(
+        button is not None and button.pin in (2, 3) for button in (gpio, format_gpio, meter_gpio)
+    ):
         raise ConfigError("PiOLED uses BCM 2 and 3, which must be free of button inputs")
-    return Config(gpio, camera, output_dir, level, format_gpio, display_enabled, display_rotation)
+    standby_seconds = DEFAULT_STANDBY_SECONDS
+    if "standby_seconds" in data["camera"]:
+        standby_seconds = _seconds(data, "camera", "standby_seconds")
+    return Config(
+        gpio, camera, output_dir, level, format_gpio, display_enabled, display_rotation,
+        standby_seconds, meter_gpio,
+    )
 
 
 def load_config(path: Path) -> Config:

@@ -11,19 +11,23 @@ if TYPE_CHECKING:
 
 
 class ButtonController:
-    """Own a button and forward press events to a short, nonblocking callback."""
+    """Own the buttons and forward presses to nonblocking callbacks."""
 
     def __init__(
         self, config: GpioConfig, *, format_gpio: GpioConfig | None = None,
+        meter_gpio: GpioConfig | None = None,
         pin_factory: "Factory | None" = None,
     ):
         self._config = config
         self._format_gpio = format_gpio
+        self._meter_gpio = meter_gpio
         self._pin_factory = pin_factory
         self._resources: ExitStack | None = None
 
     def start(
-        self, on_press: Callable[[], None], on_format: Callable[[], None] | None = None
+        self, on_press: Callable[[], None],
+        on_format: Callable[[], None] | None = None,
+        on_meter: Callable[[], None] | None = None,
     ) -> None:
         """Open the input and begin forwarding new presses."""
         if self._resources is not None:
@@ -54,6 +58,8 @@ class ButtonController:
             register(self._config, on_press)
             if self._format_gpio is not None and on_format is not None:
                 register(self._format_gpio, on_format)
+            if self._meter_gpio is not None and on_meter is not None:
+                register(self._meter_gpio, on_meter)
             self._resources = resources.pop_all()
 
     def close(self) -> None:

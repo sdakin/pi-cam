@@ -43,6 +43,16 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.camera.size, NATIVE_SIZE)
         self.assertEqual(config.gpio.pin, 17)
         self.assertIsNone(config.format_gpio)
+        self.assertEqual(config.standby_seconds, 60)
+
+    def test_standby_timeout(self):
+        for value, expected in (("12.5", 12.5), ("0", 0)):
+            self.path.write_text(VALID_TOML.replace("[camera]", f"[camera]\nstandby_seconds = {value}"))
+            self.assertEqual(load_config(self.path).standby_seconds, expected)
+        for invalid in ("-1", "inf", "nan", "true"):
+            self.path.write_text(VALID_TOML.replace("[camera]", f"[camera]\nstandby_seconds = {invalid}"))
+            with self.assertRaisesRegex(ConfigError, "camera.standby_seconds"):
+                load_config(self.path)
 
     def test_optional_format_pin_must_be_distinct(self):
         self.path.write_text(VALID_TOML.replace("pin = 17", "pin = 17\nformat_pin = 27"))
@@ -68,6 +78,21 @@ class ConfigTests(unittest.TestCase):
         self.path.write_text(enabled.replace("pin = 17", "pin = 3"))
         with self.assertRaisesRegex(ConfigError, "BCM 2 and 3"):
             load_config(self.path)
+
+    def test_meter_pin_is_optional_and_validated_against_other_inputs(self):
+        self.path.write_text(VALID_TOML)
+        self.assertIsNone(load_config(self.path).meter_gpio)
+        for pin in (22, 17, 27, 3, 28):
+            with self.subTest(pin=pin):
+                self.path.write_text(
+                    VALID_TOML.replace("[gpio]", f"[gpio]\nformat_pin = 27\nmeter_pin = {pin}")
+                    + "\n[display]\nenabled = true\n"
+                )
+                if pin == 22:
+                    self.assertEqual(load_config(self.path).meter_gpio.pin, 22)
+                else:
+                    with self.assertRaises(ConfigError):
+                        load_config(self.path)
 
     def test_rejects_invalid_fields(self):
         for old, new, field in (
